@@ -8,12 +8,12 @@ Install a patched Go release that satisfies the version in `go.mod`. Build from 
 
 ```sh
 go build -trimpath -o protonmail-free-mcp .
-./protonmail-free-mcp serve
+./protonmail-free-mcp start
 ```
 
-Enter your Proton account email and password in the local terminal. If prompted for two-factor authentication, use a current six-digit authenticator code. The process prints a socket path once it is ready. Keep the Terminal process running. Press Ctrl-C to close it.
+Enter your Proton account email and password in the local terminal. If prompted for two-factor authentication, use a current six-digit authenticator code. Once signed in, the connector prints a socket path and goes into the background. You can close the terminal window. To stop it, run the `kill -TERM` command printed at startup.
 
-Sessions default to one hour. Use `serve -session 0` to keep the session open until you stop the process. For a timed session, set `-session` to a duration from `1m` to `8h`. Proton can still revoke a session, and restarting the process requires signing in again. To grant access to all mail, explicitly add `-folder all`.
+Background sessions have no app timeout by default. For a timed session, set `-session` to a duration from `1m` to `8h`. The `serve` command runs in the foreground and defaults to one hour. Use `serve -session 0` for a foreground session without a timeout. Proton can still revoke a session, and restarting the process requires signing in again. To grant access to all mail, explicitly add `-folder all`.
 
 Configure your MCP client to run the following command using the actual socket path printed by `serve`.
 

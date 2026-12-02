@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"syscall"
@@ -34,13 +35,17 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: protonmail-free-mcp serve [-folder inbox|all] [-session 1h] | connect SOCKET")
+		return errors.New("usage: protonmail-free-mcp start|serve [-folder inbox|all] [-session DURATION] | connect SOCKET")
 	}
 	switch args[0] {
-	case "serve":
-		flags := flag.NewFlagSet("serve", flag.ContinueOnError)
+	case "serve", "start", "_background":
+		flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 		folder := flags.String("folder", "inbox", "mail visible to the MCP client (inbox or all)")
-		lifetime := flags.Duration("session", time.Hour, "time before the local session closes (0 disables the timeout)")
+		defaultLifetime := time.Hour
+		if args[0] != "serve" {
+			defaultLifetime = 0
+		}
+		lifetime := flags.Duration("session", defaultLifetime, "time before the local session closes (0 disables the timeout)")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -55,14 +60,37 @@ func run(ctx context.Context, args []string) error {
 		if flags.NArg() != 0 || (*lifetime != 0 && (*lifetime < time.Minute || *lifetime > 8*time.Hour)) {
 			return errors.New("set -session to 0 or a duration between 1m and 8h")
 		}
-		return serve(ctx, label, *lifetime)
+		switch args[0] {
+		case "_background":
+			return backgroundWorker(ctx, label, *lifetime)
+		case "start":
+			executable, err := os.Executable()
+			if err != nil {
+				return errors.New("could not locate the connector executable")
+			}
+			return start(ctx, exec.Command(executable, append([]string{"_background"}, args[1:]...)...))
+		default:
+			tty, err := openTerminal()
+			if err != nil {
+				return err
+			}
+			defer tty.Close()
+			return serve(ctx, label, *lifetime, tty, func(path string) error {
+				if *lifetime == 0 {
+					fmt.Printf("Ready until stopped. MCP socket: %s\n", path)
+				} else {
+					fmt.Printf("Ready for %s. MCP socket: %s\n", *lifetime, path)
+				}
+				return nil
+			})
+		}
 	case "connect":
 		if len(args) != 2 {
 			return errors.New("usage: protonmail-free-mcp connect SOCKET")
 		}
 		return relay(ctx, args[1])
 	default:
-		return errors.New("unknown command; use serve or connect")
+		return errors.New("unknown command; use start, serve, or connect")
 	}
 }
 
@@ -73,16 +101,12 @@ func sessionContext(ctx context.Context, lifetime time.Duration) (context.Contex
 	return context.WithTimeout(ctx, lifetime)
 }
 
-func serve(ctx context.Context, label string, lifetime time.Duration) error {
+func serve(ctx context.Context, label string, lifetime time.Duration, tty *os.File, ready func(string) error) error {
 	if err := unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{Cur: 0, Max: 0}); err != nil {
 		return errors.New("could not disable core dumps")
 	}
-	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
-	if err != nil {
-		return errors.New("run serve from an interactive Terminal to sign in")
-	}
-	defer tty.Close()
 	session, err := signIn(ctx, tty)
+	tty.Close()
 	if err != nil {
 		return err
 	}
@@ -106,10 +130,8 @@ func serve(ctx context.Context, label string, lifetime time.Duration) error {
 	}
 	stopAccept := context.AfterFunc(ctx, func() { listener.Close() })
 	defer stopAccept()
-	if lifetime == 0 {
-		fmt.Fprintf(tty, "Ready until stopped. MCP socket: %s\n", path)
-	} else {
-		fmt.Fprintf(tty, "Ready for %s. MCP socket: %s\n", lifetime, path)
+	if err := ready(path); err != nil {
+		return errors.New("could not confirm connector startup")
 	}
 
 	for {
