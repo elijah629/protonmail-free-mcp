@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"regexp"
@@ -19,15 +20,20 @@ import (
 const protonHost = "mail.proton.me"
 const apiBase = "/api"
 const responseLimit = 12 << 20
+const protonAppVersion = "Other"
+const protonUserAgent = "protonmail-free-mcp/0.1.0"
 
 var messageID = regexp.MustCompile(`^[A-Za-z0-9_=-]{1,256}$`)
+var errBlockedProtonRequest = errors.New("blocked Proton API request")
 
 type protonTransport struct{ next http.RoundTripper }
 
 func (t protonTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if !protonRequestAllowed(r) {
-		return nil, errors.New("blocked Proton API request")
+		return nil, errBlockedProtonRequest
 	}
+	r = r.Clone(r.Context())
+	r.Header.Set("User-Agent", protonUserAgent)
 	response, err := t.next.RoundTrip(r)
 	if err == nil {
 		response.Body = http.MaxBytesReader(nil, response.Body, responseLimit)
@@ -77,6 +83,14 @@ type session struct {
 	keys    map[string]*crypto.KeyRing
 }
 
+func newProtonManager(transport http.RoundTripper) *proton.Manager {
+	// Proton accepts Other for generic clients. Use our own User-Agent so
+	// requests identify this connector without claiming a Proton product.
+	return proton.New(proton.WithHostURL("https://"+protonHost+apiBase),
+		proton.WithTransport(protonTransport{transport}), proton.WithAppVersion(protonAppVersion),
+		proton.WithRetryCount(0))
+}
+
 func signIn(ctx context.Context, tty *os.File) (*session, error) {
 	input := bufio.NewReader(tty)
 	fmt.Fprint(tty, "Proton account email: ")
@@ -94,9 +108,7 @@ func signIn(ctx context.Context, tty *os.File) (*session, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.ResponseHeaderTimeout = 15 * time.Second
-	manager := proton.New(proton.WithHostURL("https://"+protonHost+apiBase),
-		proton.WithTransport(protonTransport{transport}), proton.WithAppVersion("protonmail-free-mcp@0.1.0"),
-		proton.WithRetryCount(0))
+	manager := newProtonManager(transport)
 	s := &session{manager: manager}
 	success := false
 	defer func() {
@@ -110,7 +122,7 @@ func signIn(ctx context.Context, tty *os.File) (*session, error) {
 	client, auth, err := manager.NewClientWithLogin(loginCtx, strings.TrimSpace(email), password)
 	cancel()
 	if err != nil {
-		return nil, errors.New("Proton sign-in failed")
+		return nil, protonSignInError(err)
 	}
 	s.client = client
 	if auth.TwoFA.Enabled != 0 {
@@ -158,6 +170,38 @@ func signIn(ctx context.Context, tty *os.File) (*session, error) {
 	s.keys = addressKeys
 	success = true
 	return s, nil
+}
+
+func protonSignInError(err error) error {
+	var apiErr *proton.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.Code {
+		case 2064, 5002, proton.AppVersionMissingCode, proton.AppVersionBadCode:
+			return fmt.Errorf("Proton rejected the connector's client identifier (code %d)", apiErr.Code)
+		case proton.UsernameInvalid, proton.PasswordWrong:
+			return errors.New("Proton rejected the email or password")
+		case proton.HumanVerificationRequired:
+			return errors.New("Proton requires human verification. Check your account on Proton's website before retrying")
+		case proton.PaidPlanRequired:
+			return errors.New("Proton requires a paid plan for this sign-in")
+		}
+		if apiErr.Status == http.StatusTooManyRequests {
+			return errors.New("Proton rate-limited sign-in. Wait before trying again")
+		}
+		// Proton's error text can contain account or verification details.
+		return fmt.Errorf("Proton rejected sign-in (HTTP %d, code %d)", apiErr.Status, apiErr.Code)
+	}
+	if errors.Is(err, errBlockedProtonRequest) {
+		return errors.New("the connector blocked an unexpected request during Proton sign-in")
+	}
+	if errors.Is(err, context.Canceled) {
+		return errors.New("Proton sign-in canceled")
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return errors.New("could not connect securely to Proton during sign-in")
+	}
+	return errors.New("could not complete Proton's sign-in protocol")
 }
 
 func secret(tty *os.File, prompt string) ([]byte, error) {

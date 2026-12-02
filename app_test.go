@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"reflect"
@@ -66,6 +67,38 @@ func TestProtonRequestPolicy(t *testing.T) {
 				t.Fatalf("policy returned %t, want %t", got, tc.allowed)
 			}
 		})
+	}
+}
+
+type authTransportFixture func(*http.Request) (*http.Response, error)
+
+func (f authTransportFixture) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestProtonClientIdentityAndRedactedError(t *testing.T) {
+	const sensitiveDetail = "synthetic private account detail"
+	manager := newProtonManager(authTransportFixture(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != "https://mail.proton.me/api/auth/v4/info" ||
+			r.Header.Get("x-pm-appversion") != "Other" ||
+			r.UserAgent() != "protonmail-free-mcp/0.1.0" {
+			t.Fatal("incorrect sign-in endpoint or client identity")
+		}
+		return &http.Response{
+			Status:     "400 Bad Request",
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"Code":2064,"Error":"` + sensitiveDetail + `"}`)),
+		}, nil
+	}))
+	defer manager.Close()
+	_, err := manager.AuthInfo(context.Background(), proton.AuthInfoReq{})
+	if err == nil {
+		t.Fatal("expected simulated Proton rejection")
+	}
+	got := protonSignInError(err).Error()
+	if strings.Contains(got, sensitiveDetail) || !strings.Contains(got, "client identifier (code 2064)") {
+		t.Fatalf("incorrect sanitized error: %q", got)
 	}
 }
 
