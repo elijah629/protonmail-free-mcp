@@ -1,0 +1,39 @@
+# Proton Mail MCP
+
+A local, read-only MCP server for Proton Mail Free on macOS and Linux. The app uses Proton's Go API library for sign-in and OpenPGP, and exposes three tools for listing headers, searching subjects, and reading message text. This is an unofficial client.
+
+## Build and run
+
+Install a patched Go release that satisfies the version in `go.mod`. Build from a commit you have reviewed.
+
+```sh
+go build -trimpath -o protonmail-free-mcp .
+./protonmail-free-mcp serve
+```
+
+Enter your Proton account email and password in the local terminal. If prompted for two-factor authentication, use a current six-digit authenticator code. The process prints a socket path once it is ready. Keep the Terminal process running. Press Ctrl-C to close it. Sessions default to one hour. To adjust the duration or grant access to all mail, set `-session` or explicitly add `-folder all` when starting the process.
+
+Configure your MCP client to run the following command using the actual socket path printed by `serve`.
+
+```sh
+/path/to/protonmail-free-mcp connect /tmp/pm-mcp-EXAMPLE/mail.sock
+```
+
+For ChatGPT, configure [OpenAI Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) to run that same command as a local stdio server. Associate the tunnel with the intended workspace and limit who can use it. Add it as a custom MCP server via the **Tunnel** connection method. Every new sign-in produces a new socket path. Update the tunnel profile before restarting its client. Only enable a tunnel in an OpenAI workspace you trust with the resulting mail.
+
+## Security boundaries
+
+- The app asks for your real Proton password at a local terminal. Proton's library uses Secure Remote Password authentication. The app keeps its session and unlocked address keys in memory and tries to revoke the Proton session when it exits normally. After an interrupted shutdown, review active sessions in your Proton account if you need to revoke it.
+- The connector listens on an owner-only Unix socket. The same local OS user and administrators are inside the trust boundary. Forwarding the socket grants access to the enabled mailbox tools.
+- The Proton transport permits only the HTTPS mail origin and the API calls needed for authentication, session management, and reading mail. It bypasses environment-configured HTTP proxies.
+- The default scope is Inbox. Reads require a message ID returned by the same connection and check the folder again before decrypting. The connector returns subject lines, sender addresses, timestamps, unread status, and bounded plain text. Attachments and unsupported MIME bodies are excluded.
+- Decrypted mail is provided in readable form to the connected MCP host. Email can contain social engineering and prompt injection even after HTML is converted to text. This project does not independently audit its dependencies or offer a guarantee against compromise.
+
+## Verify
+
+```sh
+go test -race ./...
+go vet ./...
+```
+
+The tests use synthetic mail. Use an account with non-sensitive messages for the first live sign-in test.
