@@ -16,6 +16,25 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
+func TestSessionLifetime(t *testing.T) {
+	parent, stop := context.WithCancel(context.Background())
+	defer stop()
+	unlimited, cancel := sessionContext(parent, 0)
+	defer cancel()
+	if _, ok := unlimited.Deadline(); ok {
+		t.Fatal("zero duration set a deadline")
+	}
+	timed, cancelTimed := sessionContext(parent, time.Hour)
+	defer cancelTimed()
+	if deadline, ok := timed.Deadline(); !ok || time.Until(deadline) <= 0 {
+		t.Fatal("timed session has no future deadline")
+	}
+	stop()
+	if unlimited.Err() != context.Canceled || timed.Err() != context.Canceled {
+		t.Fatal("stopping the process must cancel both session modes")
+	}
+}
+
 func TestProtonRequestPolicy(t *testing.T) {
 	base := "https://" + protonHost + apiBase
 	for _, tc := range []struct {

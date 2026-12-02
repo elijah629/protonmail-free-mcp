@@ -11,7 +11,9 @@ go build -trimpath -o protonmail-free-mcp .
 ./protonmail-free-mcp serve
 ```
 
-Enter your Proton account email and password in the local terminal. If prompted for two-factor authentication, use a current six-digit authenticator code. The process prints a socket path once it is ready. Keep the Terminal process running. Press Ctrl-C to close it. Sessions default to one hour. To adjust the duration or grant access to all mail, set `-session` or explicitly add `-folder all` when starting the process.
+Enter your Proton account email and password in the local terminal. If prompted for two-factor authentication, use a current six-digit authenticator code. The process prints a socket path once it is ready. Keep the Terminal process running. Press Ctrl-C to close it.
+
+Sessions default to one hour. Use `serve -session 0` to keep the session open until you stop the process. For a timed session, set `-session` to a duration from `1m` to `8h`. Proton can still revoke a session, and restarting the process requires signing in again. To grant access to all mail, explicitly add `-folder all`.
 
 Configure your MCP client to run the following command using the actual socket path printed by `serve`.
 

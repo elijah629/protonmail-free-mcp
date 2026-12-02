@@ -40,7 +40,7 @@ func run(ctx context.Context, args []string) error {
 	case "serve":
 		flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 		folder := flags.String("folder", "inbox", "mail visible to the MCP client (inbox or all)")
-		lifetime := flags.Duration("session", time.Hour, "time before the local session closes")
+		lifetime := flags.Duration("session", time.Hour, "time before the local session closes (0 disables the timeout)")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -52,8 +52,8 @@ func run(ctx context.Context, args []string) error {
 		default:
 			return errors.New("folder must be inbox or all")
 		}
-		if flags.NArg() != 0 || *lifetime < time.Minute || *lifetime > 8*time.Hour {
-			return errors.New("provide a session duration between 1m and 8h")
+		if flags.NArg() != 0 || (*lifetime != 0 && (*lifetime < time.Minute || *lifetime > 8*time.Hour)) {
+			return errors.New("set -session to 0 or a duration between 1m and 8h")
 		}
 		return serve(ctx, label, *lifetime)
 	case "connect":
@@ -64,6 +64,13 @@ func run(ctx context.Context, args []string) error {
 	default:
 		return errors.New("unknown command; use serve or connect")
 	}
+}
+
+func sessionContext(ctx context.Context, lifetime time.Duration) (context.Context, context.CancelFunc) {
+	if lifetime == 0 {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, lifetime)
 }
 
 func serve(ctx context.Context, label string, lifetime time.Duration) error {
@@ -80,7 +87,7 @@ func serve(ctx context.Context, label string, lifetime time.Duration) error {
 		return err
 	}
 	defer session.close()
-	ctx, cancel := context.WithTimeout(ctx, lifetime)
+	ctx, cancel := sessionContext(ctx, lifetime)
 	defer cancel()
 
 	directory, err := os.MkdirTemp("/tmp", "pm-mcp-")
@@ -99,7 +106,11 @@ func serve(ctx context.Context, label string, lifetime time.Duration) error {
 	}
 	stopAccept := context.AfterFunc(ctx, func() { listener.Close() })
 	defer stopAccept()
-	fmt.Fprintf(tty, "Ready for %s. MCP socket: %s\n", lifetime, path)
+	if lifetime == 0 {
+		fmt.Fprintf(tty, "Ready until stopped. MCP socket: %s\n", path)
+	} else {
+		fmt.Fprintf(tty, "Ready for %s. MCP socket: %s\n", lifetime, path)
+	}
 
 	for {
 		conn, err := listener.AcceptUnix()
